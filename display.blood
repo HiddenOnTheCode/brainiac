@@ -1,0 +1,15 @@
+/// Picks the Linux display that gives the window a title bar.
+namespace brainiac
+
+/// `pkg/ui` reads the display from the process environment, so the choice is made there.
+pub extern service ProcessEnv {
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
+}
+
+/// On Wayland, `pkg/ui` relies on the desktop to draw the title bar and cannot move the window
+/// itself. WSLg and GNOME draw none, so use X11 whenever it is there.
+pub fn prefer_x11() needs { std.sys.Env, ProcessEnv } {
+    if std.os.target() is .Linux {
+        if std.sys.Env.var_non_empty("DISPLAY") is .Some(_) { let _ = ProcessEnv.unsetenv(c"WAYLAND_DISPLAY") }
+    }
+}

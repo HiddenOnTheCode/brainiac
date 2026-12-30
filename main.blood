@@ -1,4 +1,4 @@
-namespace notes
+namespace brainiac
 
 @derive(Copy, Eq)
 enum Win { Main }
@@ -11,12 +11,14 @@ const TICK_SECONDS: i64 = 20
 struct AlreadyOpen {}
 
 priv fn problem(e: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("notes: $e")
+    std.sys.Stdio.eprintln("brainiac: $e")
     1
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, ProcessEnv, X11Keyboard } {
+        prefer_x11()
+        follow_wslg_keyboard()
         let .Some(dir) = data_dir() else { return problem("no encuentro tu carpeta personal (HOME)") }
         try { run(dir)? } catch {
             TooNew { version } => problem("notes.db es de una versión más nueva (esquema $version)")
@@ -28,7 +30,7 @@ pub fn main() -> u8 {
 }
 
 priv fn run(dir: str) -> u8
-    needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } fails { std.sys.IoError, bsqlite.Error, TooNew, AlreadyOpen } {
+    needs { std.sys.Fs, std.sys.Clock, ui.WindowHost, X11Keyboard } fails { std.sys.IoError, bsqlite.Error, TooNew, AlreadyOpen } {
     let .Some(lock) = claim(dir)? else { fail AlreadyOpen {} }
     defer std.sys.Fs.Lock.release(move lock)
     let db = open_store(dir)?
@@ -39,12 +41,15 @@ priv fn run(dir: str) -> u8
     let opened = false
     while r.next(mut app,
         { a, mut sh =>
-            sh.window(.Main, "NOTES", 620.0, 780.0)
+            sh.window(.Main, "BRAINIAC", 620.0, 780.0)
             sh.every("clock", std.time.seconds(TICK_SECONDS), Msg.Tick)
             if !a.ready { sh.at("ready", 0, Msg.Ready) }
         },
         { _w, a, mut v => draw(a, mut v) },
-        { mut a, move msg, mut cmds => a.update(move msg, mut cmds, mut db) }) {
+        { mut a, move msg, mut cmds =>
+            if msg is .Tick { follow_wslg_keyboard() }
+            a.update(move msg, mut cmds, mut db)
+        }) {
         if !opened {
             if !r.is_open(.Main) { return 2 }
             opened = true

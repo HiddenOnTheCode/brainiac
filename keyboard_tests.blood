@@ -1,0 +1,15 @@
+namespace brainiac
+
+const LOG_LINE: str = "[12:03:44.231] convert_rdp_keyboard_to_xkb_rule_names: matching model=pc105 layout="
+
+test "the last keyboard in WSLg's log wins" {
+    let log = "[11:26:03.943] start\n${LOG_LINE}us variant=(null) options=(null)\n${LOG_LINE}us variant=intl options=(null)\nother\n"
+    assert wslg_keyboard(log) == .Some("evdev\0pc105\0us\0intl\0\0")
+    assert wslg_keyboard("${LOG_LINE}latam variant=(null) options=(null)") == .Some("evdev\0pc105\0latam\0\0\0")
+}
+
+test "a log that names no keyboard changes nothing" {
+    assert wslg_keyboard("") is .None
+    assert wslg_keyboard("[11:26:03.943] nothing here\n") is .None
+    assert wslg_keyboard("${LOG_LINE}us variant=in") is .None
+}

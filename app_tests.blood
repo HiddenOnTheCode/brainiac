@@ -1,17 +1,17 @@
-namespace notes
+namespace brainiac
 
 const HOME: str = "/data/notes"
 
 priv fn date_of(s: str) -> std.time.Date fails { std.Malformed } { std.time.parse_date(s)? }
 
 /// Holds what the window asked for until the robot applies it with the database at hand.
-priv struct Held { app: App, inbox: Vec<Msg> }
+priv struct Held { app: App, inbox: Vec<Msg>, later: Vec<Msg> }
 
 /// Drives the real `draw` and `update` through a window with no screen.
 priv struct Robot { scene: ui.Scene<Msg>, shell: ui.FakeShell, h: Held }
 
 priv fn Robot.open(move a: App) -> Robot {
-    let r = Robot { scene: ui.Scene.open<Msg>(512, 620.0, 780.0), shell: ui.FakeShell {}, h: Held { app: move a, inbox: [] } }
+    let r = Robot { scene: ui.Scene.open<Msg>(512, 620.0, 780.0), shell: ui.FakeShell {}, h: Held { app: move a, inbox: [], later: [] } }
     r.show()
     r
 }
@@ -36,8 +36,20 @@ priv fn Robot.send(mut r: Robot, mut db: bsqlite.Database, input: ui.Input)
     for msg in move std.mem.take(mut r.h.inbox) { r.h.app.update(move msg, mut cmds, mut db) }
     r.show()
     while cmds.pop() is .Some(effect) {
-        if effect is .Focus { key } { r.route(.Focus { id: key }) }
+        match move effect {
+            .Focus { key } => r.route(.Focus { id: key })
+            .After { msg, .. } => r.h.later.push(move msg)
+            _ => ()
+        }
     }
+    r.show()
+}
+
+/// Lets the oldest pending delay run out.
+priv fn Robot.wait(mut r: Robot, mut db: bsqlite.Database) needs { std.sys.Fs, std.sys.Clock } fails { std.NotFound } {
+    let cmds = ui.Cmds.new<Msg>()
+    let msg = r.h.later.remove(0)?
+    r.h.app.update(move msg, mut cmds, mut db)
     r.show()
 }
 
@@ -182,5 +194,70 @@ test "Ctrl+T and Ctrl+N jump to the fields, even while typing or reading a past 
         assert r.h.app.past is .Some(_)
         r.send(mut db, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
         assert r.h.app.past is .None && r.scene.focused() == note_field()
+    }
+}
+
+test "letters typed with AltGr go into the field instead of acting as shortcuts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        let ctrl = ui.Mods { cmd: true }
+        r.send(mut db, .Focus { id: task_field() })
+        r.send(mut db, .Commit { text: "ma" })
+        r.send(mut db, .Key { key: .Char { ch: 'ñ' }, mods: ctrl })
+        r.send(mut db, .Commit { text: "ana" })
+        r.send(mut db, .Key { key: .Char { ch: 'Ñ' }, mods: ui.Mods { cmd: true, shift: true } })
+        assert r.h.app.task_draft.value == "mañanaÑ" && r.scene.focused() == task_field()
+        r.send(mut db, .Key { key: .Enter })
+        r.click(mut db, task_part(1, "text"))
+        r.send(mut db, .Focus { id: edit_field(.Task(1)) })
+        r.send(mut db, .Key { key: .Char { ch: '€' }, mods: ctrl })
+        r.send(mut db, .Key { key: .Enter })
+        assert r.h.app.day.tasks[0].text == "mañanaÑ€"
+        r.send(mut db, .Focus { id: note_field() })
+        r.send(mut db, .Key { key: .Char { ch: '¿' }, mods: ctrl })
+        assert r.h.app.note_draft.value == "¿" && r.h.app.task_draft.value == ""
+    }
+}
+
+test "a task stays in place until the clicks on its priority stop" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        for text in ["uno", "dos", "tres"] { r.write(mut db, task_field(), text) }
+        r.click(mut db, task_part(2, "mark"))
+        assert r.h.app.day.tasks[1].id == 2 && r.h.app.day.tasks[1].priority == .High
+        r.click(mut db, task_part(2, "mark"))
+        assert r.h.app.day.tasks[1].id == 2 && r.h.app.day.tasks[1].priority == .Low
+        let stored = load_day(mut db, "2026-12-30")?
+        assert stored is .Some(d) && d.tasks[2].id == 2 && d.tasks[2].priority == .Low
+        r.wait(mut db)?
+        assert r.h.app.day.tasks[1].id == 2
+        r.wait(mut db)?
+        assert r.h.app.day.tasks[2].id == 2 && r.h.later.is_empty()
+    }
+}
+
+test "a finished task stays in place for a moment, so a wrong click is easy to undo" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        for text in ["uno", "dos", "tres"] { r.write(mut db, task_field(), text) }
+        r.click(mut db, task_part(1, "check"))
+        assert r.h.app.day.tasks[0].id == 1 && r.h.app.day.tasks[0].done
+        r.click(mut db, task_part(1, "check"))
+        r.click(mut db, task_part(2, "check"))
+        r.wait(mut db)?
+        r.wait(mut db)?
+        assert r.h.app.day.tasks[1].id == 2 && r.h.app.day.tasks[1].done
+        r.wait(mut db)?
+        assert r.h.app.day.tasks[0].id == 1 && !r.h.app.day.tasks[0].done
+        assert r.h.app.day.tasks[2].id == 2 && r.h.later.is_empty()
     }
 }

@@ -1,4 +1,4 @@
-namespace notes
+namespace brainiac
 
 const DIR: str = "/data/notes"
 
@@ -17,6 +17,7 @@ test "a page and its routines survive closing the file" {
         d.add_task("! mañana, \"café\"; DROP TABLE tasks")
         d.add_task("agua")
         d.toggle(1)
+        d.sort()
         d.add_note("año nuevo")
         let rs = Routines { items: [Routine { id: 4, text: "agua", priority: .Low, repeat: .Weekly, weekday: 4 }], next_id: 5 }
         save_and_close(d, rs)?
@@ -110,9 +111,9 @@ test "a file from a newer version is refused" {
 test "the data folder follows XDG, then home" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/ana")
-        assert data_dir() == .Some("/home/ana/.local/share/notes")
+        assert data_dir() == .Some("/home/ana/.local/share/brainiac")
         std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg")
-        assert data_dir() == .Some("/xdg/notes")
+        assert data_dir() == .Some("/xdg/brainiac")
     }
 }
 

@@ -1,9 +1,13 @@
 /// Daily notes: a page per day with tasks and short notes.
 Package {
-    name: "notes"
+    name: "brainiac"
     version: "0.1.0"
     toolchain: "0.0.28"
-    entry: "notes.main"
+    entry: "brainiac.main"
+    ffi: Ffi {
+        symbols: ["unsetenv", "brainiac_announce_keyboard"]
+        linux: Link { c_sources: ["x11_keyboard.c"], libs: ["xcb"] }
+    }
     deps: [
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

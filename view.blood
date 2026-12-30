@@ -1,5 +1,5 @@
 /// Draws the day page.
-namespace notes
+namespace brainiac
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(ink(BG)), pad: ui.Insets.xy(24.0, 20.0) })
@@ -90,7 +90,7 @@ priv fn tasks(a: App, d: Day, reading: bool, mut v: ui.View<Msg>) {
         section("head", "POR HACER", "${d.done_count()}/${d.tasks.len()}", mut v)
         for t in d.tasks { task_row(a, d, t, reading, mut v) }
         if !reading {
-            entry("new", ">", "nueva tarea  ( ! = urgente )", a.task_draft, Msg.AddTask, mut v) { move c => Msg.TaskDraft(move c) }
+            entry("new", ">", "nueva tarea  ( ! = urgente )", .Task, a.task_draft, Msg.AddTask, mut v) { move c => Msg.TaskDraft(move c) }
         } else if d.tasks.is_empty() {
             let none = v.style(words(FAINT, 13.0))
             v.text("none", "sin tareas", none)
@@ -158,7 +158,7 @@ priv fn notes_list(a: App, d: Day, reading: bool, mut v: ui.View<Msg>) {
             }
         }
         if !reading {
-            entry("new", "+", "nueva nota", a.note_draft, Msg.AddNote, mut v) { move c => Msg.NoteDraft(move c) }
+            entry("new", "+", "nueva nota", .Note, a.note_draft, Msg.AddNote, mut v) { move c => Msg.NoteDraft(move c) }
         } else if d.notes.is_empty() {
             let none = v.style(words(FAINT, 13.0))
             v.text("none", "sin notas", none)
@@ -169,12 +169,24 @@ priv fn notes_list(a: App, d: Day, reading: bool, mut v: ui.View<Msg>) {
 priv fn edit_box(a: App, mut v: ui.View<Msg>) {
     let st = v.style(field_style(false))
     v.text_field("edit", "Editar", a.edit, ui.FieldSpec { h: .Fixed(28.0), style: st }) { move c => Msg.EditText(move c) }
+    type_altgr(.Edit, mut v)
     v.on_key(.Enter, ui.Mods {}, Msg.CommitEdit)
     v.on_key(.Escape, ui.Mods {}, Msg.CancelEdit)
 }
 
+/// Windows sends AltGr as Ctrl+AltGr, and `pkg/ui` takes any letter with Ctrl for a shortcut. No
+/// shortcut uses ñ, ¿ or €, so type those into the field just drawn.
+priv fn type_altgr(field: Field, mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Key)) { move e =>
+        match e.kind {
+            .Key { key: .Char { ch }, .. } if e.mods.cmd && !e.mods.opt && !e.mods.ctrl && ch >= 0xa1 => .Send(Msg.Insert(field, ch))
+            _ => .Pass
+        }
+    }
+}
+
 /// The always-ready line at the end of a list: type, press Enter, keep typing.
-priv fn entry(key: str, prompt: str, hint: str, f: ui.TextField, move submit: Msg, mut v: ui.View<Msg>,
+priv fn entry(key: str, prompt: str, hint: str, field: Field, f: ui.TextField, move submit: Msg, mut v: ui.View<Msg>,
     send: (move ui.FieldChange) -> Msg) {
     let box_ = v.style(ui.Style {
         bg: .Some(ink(BG)), corners: .Sharp, border_w: 1.0, border: .Some(ink(FAINT)), hover_border: .Some(ink(GREEN))
@@ -185,6 +197,7 @@ priv fn entry(key: str, prompt: str, hint: str, f: ui.TextField, move submit: Ms
     v.row(key, ui.Box { align: .Center, gap: 6.0, style: box_ }) { mut v =>
         v.text("prompt", prompt, arrow)
         v.text_field("field", hint, f, ui.FieldSpec { h: .Fixed(30.0), style: st }, send)
+        type_altgr(field, mut v)
         v.on_key(.Enter, ui.Mods {}, move submit)
     }
 }

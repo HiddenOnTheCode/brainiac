@@ -1,5 +1,5 @@
 /// Keeps every page and routine in one SQLite file.
-namespace notes
+namespace brainiac
 
 const SCHEMA_VERSION: i64 = 1
 
@@ -42,13 +42,13 @@ const SCHEMA: str = """
 @derive(Copy)
 pub struct TooNew { pub version: i64 }
 
-/// `$XDG_DATA_HOME/notes`, or `~/.local/share/notes`.
+/// `$XDG_DATA_HOME/brainiac`, or `~/.local/share/brainiac`.
 pub fn data_dir() -> Option<str> needs { std.sys.Env } {
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) {
-        if base.starts_with("/") { return .Some(std.path.join(base, "notes")) }
+        if base.starts_with("/") { return .Some(std.path.join(base, "brainiac")) }
     }
     let home = std.sys.home_dir()?
-    .Some(std.path.join(home, ".local/share/notes"))
+    .Some(std.path.join(home, ".local/share/brainiac"))
 }
 
 /// Claims `dir` for this copy of the app, or `.None` when another copy has it. SQLite only locks

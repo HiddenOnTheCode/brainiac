@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=NOTES
+Name=Brainiac
 Comment=La página de hoy: tareas y notas
-Exec=notes
+Exec=brainiac
 Terminal=false
 Categories=Office;

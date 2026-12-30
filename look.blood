@@ -1,5 +1,5 @@
 /// Colors, type and Spanish labels: near-black, Doom green, square corners, monospace.
-namespace notes
+namespace brainiac
 
 pub const BG: u32 = 0x040804
 pub const PANEL: u32 = 0x091209

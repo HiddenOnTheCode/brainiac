@@ -1,4 +1,4 @@
-namespace notes
+namespace brainiac
 
 priv fn on(s: str) -> std.time.Date fails { std.Malformed } { std.time.parse_date(s)? }
 
@@ -30,8 +30,12 @@ test "high priority goes first, done goes last" {
     assert !d.add_task("  ")
     assert texts(d) == "c,a,b"
     d.cycle_priority(mut rs, id_of(d, "b"))
+    assert texts(d) == "c,a,b"
+    d.sort()
     assert texts(d) == "b,c,a"
     d.toggle(id_of(d, "c"))
+    assert texts(d) == "b,c,a"
+    d.sort()
     assert texts(d) == "b,a,c"
     assert d.done_count() == 1
     d.toggle(id_of(d, "c"))

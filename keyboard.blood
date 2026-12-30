@@ -1,0 +1,35 @@
+/// Tells the window toolkit which keyboard is in use under WSLg.
+namespace brainiac
+
+extern service X11Keyboard {
+    fn announce(names: [u8]) -> i32 = "brainiac_announce_keyboard"
+}
+
+const WSLG_LOG: str = "/mnt/wslg/weston.log"
+
+/// WSLg gives its X server the Windows keyboard but leaves it announced as plain `us`. `pkg/ui`
+/// loads the keyboard by that name, so AltGr letters such as ñ were lost. The right name is only in
+/// WSLg's log; anywhere else that file is missing and nothing happens.
+priv fn follow_wslg_keyboard() needs { std.sys.Fs, X11Keyboard } {
+    if !(std.os.target() is .Linux) { return }
+    let log = std.sys.Fs.read(WSLG_LOG) ?? { return }
+    if wslg_keyboard(log) is .Some(names) { let _ = X11Keyboard.announce(names) }
+}
+
+/// The last keyboard in WSLg's log, in the form of the `_XKB_RULES_NAMES` property: rules, model,
+/// layout, variant and options, each ended by a zero byte.
+fn wslg_keyboard(log: [u8]) -> Option<str> {
+    let mark = " matching model="
+    let at = std.bytes.rfind(log, mark)? + mark.len
+    let end = std.bytes.find_byte(log, at, log.len, '\n')
+    let line = (try std.text.from_utf8_slice(log[at..end])).ok()?
+    let parts = std.text.split(line, " ")
+    if parts.len() != 4 { return .None }
+    let names = "evdev\0"
+    for part in parts {
+        let value = if std.bytes.find_byte_opt(part, '=') is .Some(i) { part[i + 1..] } else { part[0..] }
+        names.push(if value == "(null)" { "" } else { value })
+        names.push("\0")
+    }
+    .Some(names)
+}

@@ -1,5 +1,5 @@
 /// The day page and its rules. No I/O and no UI, so the desktop and iOS apps can share it.
-namespace notes
+namespace brainiac
 
 @derive(Copy, Eq, Show)
 pub enum Priority { High, Normal, Low }
@@ -221,13 +221,14 @@ pub fn Day.task_at(d: Day, id: u64) -> Option<u64> { d.tasks.find_index { t => t
 
 pub fn Day.note_at(d: Day, id: u64) -> Option<u64> { d.notes.find_index { n => n.id == id } }
 
+/// Marks a task done or not done. Like `cycle_priority`, it leaves the order for `sort`.
 pub fn Day.toggle(mut d: Day, id: u64) {
     let .Some(i) = d.task_at(id) else { return }
     d.tasks[i].done = !d.tasks[i].done
-    d.sort()
 }
 
 /// Moves a task to its next priority. Its routine follows, so tomorrow's copy matches.
+/// The list keeps its order, so the task stays put while the user is still choosing. Call `sort` after.
 pub fn Day.cycle_priority(mut d: Day, mut rs: Routines, id: u64) {
     let .Some(i) = d.task_at(id) else { return }
     let next = d.tasks[i].priority.next()
@@ -235,7 +236,6 @@ pub fn Day.cycle_priority(mut d: Day, mut rs: Routines, id: u64) {
     for r in mut rs.items {
         if r.id == d.tasks[i].routine { r.priority = next }
     }
-    d.sort()
 }
 
 /// Rewrites a task and its routine. Empty text deletes the task.

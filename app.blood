@@ -1,8 +1,15 @@
 /// What the window holds and how it reacts. Drawing lives in `view.blood`.
-namespace notes
+namespace brainiac
+
+/// How long tasks stay in place after the last click on a checkbox or priority.
+const SETTLE_MS: i64 = 1500
 
 @derive(Copy, Eq)
 pub enum Target { Task(u64), Note(u64) }
+
+/// A text box on today's page.
+@derive(Copy, Eq)
+pub enum Field { Task, Note, Edit }
 
 pub enum Msg {
     Ready
@@ -13,10 +20,13 @@ pub enum Msg {
     AddNote
     Toggle(u64)
     CyclePriority(u64)
+    /// Sorts the list, unless a checkbox or priority was clicked after this was scheduled.
+    Settle(u64)
     CycleRepeat(u64)
     Delete(Target)
     Edit(Target)
     EditText(ui.FieldChange)
+    Insert(Field, u32)
     CommitEdit
     CancelEdit
     Back
@@ -39,6 +49,8 @@ pub struct App {
     pub note_draft: ui.TextField = ui.TextField {}
     pub editing: Option<Target> = .None
     pub edit: ui.TextField = ui.TextField {}
+    /// Clicks on checkboxes and priorities, so only the last one's `Settle` counts.
+    pub clicks: u64 = 0
     pub status: Status = .Saved
     pub ready: bool = false
 }
@@ -79,6 +91,14 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: bsq
         .TaskDraft(c) => { let _ = a.task_draft.apply_change(c) }
         .NoteDraft(c) => { let _ = a.note_draft.apply_change(c) }
         .EditText(c) => { let _ = a.edit.apply_change(c) }
+        .Insert(field, ch) => {
+            let text = std.text.from_scalar(ch)
+            let _ = match field {
+                .Task => a.task_draft.commit(text, 0)
+                .Note => a.note_draft.commit(text, 0)
+                .Edit => a.edit.commit(text, 0)
+            }
+        }
         .AddTask => {
             if a.day.add_task(a.task_draft.value) {
                 a.task_draft.set("")
@@ -94,10 +114,15 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: bsq
         .Toggle(id) => {
             a.day.toggle(id)
             a.save(mut db)
+            a.settle_later(mut cmds)
         }
         .CyclePriority(id) => {
             a.day.cycle_priority(mut a.routines, id)
             a.save(mut db)
+            a.settle_later(mut cmds)
+        }
+        .Settle(click) => {
+            if click == a.clicks { a.day.sort() }
         }
         .CycleRepeat(id) => {
             a.day.cycle_repeat(mut a.routines, id, a.date)
@@ -142,6 +167,12 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: bsq
             cmds.focus(note_field())
         }
     }
+}
+
+/// Reorders the list once the clicks stop, so a task does not jump away mid-choice.
+priv fn App.settle_later(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    a.clicks += 1
+    cmds.after(std.time.millis(SETTLE_MS), Msg.Settle(a.clicks))
 }
 
 priv fn App.text_of(a: App, t: Target) -> Option<str> {
