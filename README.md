@@ -47,3 +47,7 @@ Todo está en `~/.local/share/brainiac/notes.db`, un archivo SQLite. Para respal
 | `keyboard.blood`, `x11_keyboard.c` | corrige el teclado en WSL para que AltGr escriba ñ, ¿, € |
 
 `blood check && blood test && blood lint` antes de cada cambio.
+
+## Licencia
+
+[MIT](LICENSE)
