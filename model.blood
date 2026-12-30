@@ -1,0 +1,313 @@
+/// The day page and its rules. No I/O and no UI, so the desktop and iOS apps can share it.
+namespace notes
+
+@derive(Copy, Eq, Show)
+pub enum Priority { High, Normal, Low }
+
+/// How often a task comes back. `Weekly` repeats on the weekday it was created.
+@derive(Copy, Eq, Show)
+pub enum Repeat { Never, Daily, Weekdays, Weekly }
+
+pub const NO_ROUTINE: u64 = 0
+
+@derive(Eq)
+pub struct Task {
+    pub id: u64
+    pub text: str
+    pub done: bool = false
+    pub priority: Priority = .Normal
+    /// The day the task was first written (`2026-12-30`).
+    pub since: str
+    /// The routine that created it, or `NO_ROUTINE`.
+    pub routine: u64 = 0
+}
+
+@derive(Eq)
+pub struct Note {
+    pub id: u64
+    pub text: str
+}
+
+@derive(Eq)
+pub struct Day {
+    pub date: str
+    pub tasks: Vec<Task>
+    pub notes: Vec<Note>
+    pub next_id: u64 = 1
+}
+
+@derive(Eq)
+pub struct Routine {
+    pub id: u64
+    pub text: str
+    pub priority: Priority = .Normal
+    pub repeat: Repeat
+    /// 0 is Monday. Only `Weekly` reads it.
+    pub weekday: u8 = 0
+}
+
+@derive(Eq)
+pub struct Routines {
+    pub items: Vec<Routine>
+    pub next_id: u64 = 1
+}
+
+/// What the user typed, split into its text and priority.
+@derive(Eq)
+pub struct Entry {
+    pub text: str
+    pub priority: Priority = .Normal
+}
+
+pub fn Priority.next(p: Priority) -> Priority {
+    match p {
+        .Normal => .High
+        .High => .Low
+        .Low => .Normal
+    }
+}
+
+/// Sort order, and the number stored in the database.
+pub fn Priority.rank(p: Priority) -> i64 {
+    match p {
+        .High => 0
+        .Normal => 1
+        .Low => 2
+    }
+}
+
+pub fn Priority.from_rank(n: i64) -> Option<Priority> {
+    match n {
+        0 => .Some(.High)
+        1 => .Some(.Normal)
+        2 => .Some(.Low)
+        _ => .None
+    }
+}
+
+pub fn Repeat.next(r: Repeat) -> Repeat {
+    match r {
+        .Never => .Daily
+        .Daily => .Weekdays
+        .Weekdays => .Weekly
+        .Weekly => .Never
+    }
+}
+
+/// The number stored in the database.
+pub fn Repeat.code(r: Repeat) -> i64 {
+    match r {
+        .Never => 0
+        .Daily => 1
+        .Weekdays => 2
+        .Weekly => 3
+    }
+}
+
+pub fn Repeat.from_code(n: i64) -> Option<Repeat> {
+    match n {
+        0 => .Some(.Never)
+        1 => .Some(.Daily)
+        2 => .Some(.Weekdays)
+        3 => .Some(.Weekly)
+        _ => .None
+    }
+}
+
+/// A leading `!` marks the task as high priority: `! pagar la luz`.
+/// `.None` when nothing is left to write down.
+pub fn parse_entry(raw: str) -> Option<Entry> {
+    let text = raw.trim()
+    let priority: Priority = .Normal
+    if text.starts_with("!") {
+        priority = .High
+        let from: u64 = 0
+        while from < text.len() && text.byte(from) == '!' { from += 1 }
+        text = text[from..].trim()
+    }
+    if text.is_empty() { return .None }
+    .Some(Entry { text, priority })
+}
+
+pub fn weekday_index(d: std.time.Date) -> u8 {
+    match std.time.weekday(d) {
+        .Mon => 0
+        .Tue => 1
+        .Wed => 2
+        .Thu => 3
+        .Fri => 4
+        .Sat => 5
+        .Sun => 6
+    }
+}
+
+pub fn Routine.falls_on(r: Routine, d: std.time.Date) -> bool {
+    let day = weekday_index(d)
+    match r.repeat {
+        .Never => false
+        .Daily => true
+        .Weekdays => day < 5
+        .Weekly => day == r.weekday
+    }
+}
+
+pub fn Routines.empty() -> Routines { Routines { items: [] } }
+
+pub fn Routines.repeat_of(rs: Routines, id: u64) -> Repeat {
+    for r in rs.items {
+        if r.id == id { return r.repeat }
+    }
+    .Never
+}
+
+pub fn Day.empty(date: std.time.Date) -> Day {
+    Day { date: std.time.format_date(date), tasks: [], notes: [] }
+}
+
+/// Builds the page for `date`: unfinished tasks from `before` first, then the day's routines.
+/// An unfinished routine is not carried over, because its own schedule brings it back.
+pub fn Day.open(date: std.time.Date, before: Option<Day>, routines: Routines) -> Day {
+    let day = Day.empty(date)
+    if before is .Some(old) {
+        for t in old.tasks {
+            if !t.done && t.routine == NO_ROUTINE {
+                day.push_task(t.text.clone(), t.priority, t.since.clone(), NO_ROUTINE)
+            }
+        }
+    }
+    for r in routines.items {
+        if r.falls_on(date) {
+            let since = day.date.clone()
+            day.push_task(r.text.clone(), r.priority, move since, r.id)
+        }
+    }
+    day.sort()
+    day
+}
+
+priv fn Day.push_task(mut d: Day, move text: str, priority: Priority, move since: str, routine: u64) {
+    let id = d.next_id
+    d.next_id += 1
+    d.tasks.push(Task { id, text: move text, priority, since: move since, routine })
+}
+
+/// Open tasks first, then by priority, then in the order they were written.
+pub fn Day.sort(mut d: Day) {
+    d.tasks.sort_by { a, b =>
+        if a.done != b.done { return if a.done { .Greater } else { .Less } }
+        let by_rank = a.priority.rank().cmp(b.priority.rank())
+        if by_rank == .Equal { a.id.cmp(b.id) } else { by_rank }
+    }
+}
+
+/// Returns false when there was nothing to add.
+pub fn Day.add_task(mut d: Day, raw: str) -> bool {
+    let .Some(e) = parse_entry(raw) else { return false }
+    let since = d.date.clone()
+    d.push_task(e.text.clone(), e.priority, move since, NO_ROUTINE)
+    d.sort()
+    true
+}
+
+pub fn Day.add_note(mut d: Day, raw: str) -> bool {
+    let text = raw.trim()
+    if text.is_empty() { return false }
+    d.notes.push(Note { id: d.next_id, text: move text })
+    d.next_id += 1
+    true
+}
+
+pub fn Day.task_at(d: Day, id: u64) -> Option<u64> { d.tasks.find_index { t => t.id == id } }
+
+pub fn Day.note_at(d: Day, id: u64) -> Option<u64> { d.notes.find_index { n => n.id == id } }
+
+pub fn Day.toggle(mut d: Day, id: u64) {
+    let .Some(i) = d.task_at(id) else { return }
+    d.tasks[i].done = !d.tasks[i].done
+    d.sort()
+}
+
+/// Moves a task to its next priority. Its routine follows, so tomorrow's copy matches.
+pub fn Day.cycle_priority(mut d: Day, mut rs: Routines, id: u64) {
+    let .Some(i) = d.task_at(id) else { return }
+    let next = d.tasks[i].priority.next()
+    d.tasks[i].priority = next
+    for r in mut rs.items {
+        if r.id == d.tasks[i].routine { r.priority = next }
+    }
+    d.sort()
+}
+
+/// Rewrites a task and its routine. Empty text deletes the task.
+pub fn Day.edit_task(mut d: Day, mut rs: Routines, id: u64, raw: str) {
+    let .Some(i) = d.task_at(id) else { return }
+    let .Some(e) = parse_entry(raw) else {
+        d.remove_task(mut rs, id)
+        return
+    }
+    d.tasks[i].text = e.text.clone()
+    if e.priority == .High { d.tasks[i].priority = .High }
+    for r in mut rs.items {
+        if r.id == d.tasks[i].routine {
+            r.text = e.text.clone()
+            r.priority = d.tasks[i].priority
+        }
+    }
+    d.sort()
+}
+
+/// Deleting a repeating task also ends its routine.
+pub fn Day.remove_task(mut d: Day, mut rs: Routines, id: u64) {
+    let .Some(i) = d.task_at(id) else { return }
+    let routine = d.tasks[i].routine
+    if routine != NO_ROUTINE { rs.items.retain { r => r.id != routine } }
+    d.tasks.retain { t => t.id != id }
+}
+
+/// Steps a task through never, daily, weekdays and weekly, creating or ending its routine.
+pub fn Day.cycle_repeat(mut d: Day, mut rs: Routines, id: u64, date: std.time.Date) {
+    let .Some(i) = d.task_at(id) else { return }
+    let routine = d.tasks[i].routine
+    let next = rs.repeat_of(routine).next()
+    if next == .Never {
+        rs.items.retain { r => r.id != routine }
+        d.tasks[i].routine = NO_ROUTINE
+        return
+    }
+    for r in mut rs.items {
+        if r.id == routine {
+            r.repeat = next
+            r.weekday = weekday_index(date)
+            return
+        }
+    }
+    let fresh = rs.next_id
+    rs.next_id += 1
+    rs.items.push(Routine {
+        id: fresh
+        text: d.tasks[i].text.clone()
+        priority: d.tasks[i].priority
+        repeat: next
+        weekday: weekday_index(date)
+    })
+    d.tasks[i].routine = fresh
+}
+
+/// Empty text deletes the note.
+pub fn Day.edit_note(mut d: Day, id: u64, raw: str) {
+    let .Some(i) = d.note_at(id) else { return }
+    let text = raw.trim()
+    if text.is_empty() {
+        d.remove_note(id)
+        return
+    }
+    d.notes[i].text = move text
+}
+
+pub fn Day.remove_note(mut d: Day, id: u64) { d.notes.retain { n => n.id != id } }
+
+pub fn Day.done_count(d: Day) -> u64 {
+    let n: u64 = 0
+    for t in d.tasks { if t.done { n += 1 } }
+    n
+}

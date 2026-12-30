@@ -1,0 +1,204 @@
+/// Draws the day page.
+namespace notes
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(ink(BG)), pad: ui.Insets.xy(24.0, 20.0) })
+    let reading = a.past is .Some(_)
+    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
+        if a.past is .Some(p) { header(a, p, true, mut v) } else { header(a, a.day, false, mut v) }
+        v.scroll("body", ui.Box { h: .Fill, gap: 22.0 }) { mut v =>
+            if a.past is .Some(p) {
+                tasks(a, p, true, mut v)
+                notes_list(a, p, true, mut v)
+            } else {
+                tasks(a, a.day, false, mut v)
+                notes_list(a, a.day, false, mut v)
+            }
+        }
+        footer(a, reading, mut v)
+    }
+    v.key(.PageUp, ui.Mods {}, Msg.Back)
+    v.key(.PageDown, ui.Mods {}, Msg.Forward)
+    v.key(.Escape, ui.Mods {}, if reading { Msg.Today } else { Msg.CancelEdit })
+    v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, Msg.FocusTask)
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, Msg.FocusNote)
+}
+
+priv fn header(a: App, d: Day, reading: bool, mut v: ui.View<Msg>) {
+    let title = v.style(words(if reading { MUTED } else { GREEN }, 30.0))
+    let sub = v.style(words(MUTED, 13.0))
+    let nav = v.style(ui.Style { border_w: 1.0, border: .Some(ink(LINE)), hover_border: .Some(ink(GREEN)), ..chip(GREEN, GREEN) })
+    let name = if (try std.time.parse_date(d.date)).ok() is .Some(date) { weekday_name(date) } else { "" }
+    v.col("header", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("weekday", name, title)
+                v.text("date", if reading { "${long_date(d.date)} · solo lectura" } else { long_date(d.date) }, sub)
+            }
+            v.button_styled("back", "‹", nav, Msg.Back)
+            if reading {
+                v.button_styled("forward", "›", nav, Msg.Forward)
+                v.button_styled("today", "HOY", nav, Msg.Today)
+            }
+        }
+        meter(d, mut v)
+    }
+}
+
+/// One block per task, like an ammo bar: lit when done.
+priv fn meter(d: Day, mut v: ui.View<Msg>) {
+    let lit = v.style(ui.Style { bg: .Some(ink(GREEN)), corners: .Sharp })
+    let unlit = v.style(ui.Style { bg: .Some(ink(LINE)), corners: .Sharp })
+    let total = d.tasks.len()
+    let done = d.done_count()
+    v.row("meter", ui.Box { gap: 3.0 }) { mut v =>
+        if total == 0 {
+            v.rect("none", ui.Box { h: .Fixed(5.0), style: unlit })
+        }
+        for i in 0..total {
+            v.rect("b${i}", ui.Box { h: .Fixed(5.0), style: if i < done { lit } else { unlit } })
+        }
+    }
+}
+
+priv fn section(key: str, title: str, side: str, mut v: ui.View<Msg>) {
+    let name = v.style(words(GREEN, 13.0))
+    let count = v.style(words(MUTED, 13.0))
+    v.row(key, ui.Box { align: .Center }) { mut v =>
+        v.text("title", "// $title", name)
+        v.space()
+        v.text("side", side, count)
+    }
+}
+
+priv fn row_style(edge: u32) -> ui.Style {
+    ui.Style {
+        bg: .Some(ink(PANEL)), hover_bg: .Some(ink(PANEL_HOVER)), corners: .Sharp
+        border_w: 1.0, border: .Some(ink(edge)), pad: ui.Insets.xy(8.0, 5.0)
+    }
+}
+
+priv fn field_style(empty: bool) -> ui.Style {
+    ui.Style {
+        color: .Some(ink(if empty { MUTED } else { TEXT })), caret_ink: .Some(ink(GREEN)), font: mono(14.0)
+        bg: .Some(ui.Color.clear()), corners: .Sharp, pad: ui.Insets.xy(4.0, 4.0)
+    }
+}
+
+priv fn tasks(a: App, d: Day, reading: bool, mut v: ui.View<Msg>) {
+    v.col("tasks", ui.Box { gap: 6.0 }) { mut v =>
+        section("head", "POR HACER", "${d.done_count()}/${d.tasks.len()}", mut v)
+        for t in d.tasks { task_row(a, d, t, reading, mut v) }
+        if !reading {
+            entry("new", ">", "nueva tarea  ( ! = urgente )", a.task_draft, Msg.AddTask, mut v) { move c => Msg.TaskDraft(move c) }
+        } else if d.tasks.is_empty() {
+            let none = v.style(words(FAINT, 13.0))
+            v.text("none", "sin tareas", none)
+        }
+    }
+}
+
+priv fn task_row(a: App, d: Day, t: Task, reading: bool, mut v: ui.View<Msg>) {
+    let row = v.style(row_style(if t.priority == .High && !t.done { RED } else { LINE }))
+    let box_ = v.style(ui.Style {
+        corners: .Sharp, border_w: 1.5, border: .Some(ink(if t.done { MUTED } else { GREEN }))
+        bg: .Some(if t.done { ink(MUTED) } else { ui.Color.clear() })
+    })
+    let tick = v.style(words(BG, 13.0))
+    let label = v.style(words(if t.done { FAINT } else { TEXT }, 14.0))
+    let mark = v.style(chip(if t.done { FAINT } else { priority_ink(t.priority) }, GREEN))
+    let repeat = a.routines.repeat_of(t.routine)
+    let again = v.style(chip(if repeat == .Never { FAINT } else { MUTED }, GREEN))
+    let old = v.style(words(MUTED, 12.0))
+    let kill = v.style(chip(FAINT, RED))
+    let since = since_label(t.since, d.date)
+    let weekday = if (try std.time.parse_date(d.date)).ok() is .Some(date) { weekday_index(date) } else { 0 }
+    v.row("t${t.id}", ui.Box { align: .Center, gap: 8.0, style: row }) { mut v =>
+        v.row("check", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center, style: box_ }) { mut v =>
+            if t.done { v.text("tick", "✓", tick) }
+        }
+        if reading {
+            v.text("mark", priority_mark(t.priority), mark)
+            v.text_box("text", t.text, .Fill, .Hug, label)
+        } else {
+            v.on_click(Msg.Toggle(t.id))
+            v.button_styled("mark", priority_mark(t.priority), mark, Msg.CyclePriority(t.id))
+            if a.editing == .Some(Target.Task(t.id)) {
+                edit_box(a, mut v)
+            } else {
+                v.text_box("text", t.text, .Fill, .Hug, label)
+                v.on_click(Msg.Edit(Target.Task(t.id)))
+            }
+        }
+        if !since.is_empty() { v.text("since", since, old) }
+        if !reading {
+            v.button_styled("repeat", repeat_label(repeat, weekday), again, Msg.CycleRepeat(t.id))
+            v.button_styled("delete", "×", kill, Msg.Delete(Target.Task(t.id)))
+        }
+    }
+}
+
+priv fn notes_list(a: App, d: Day, reading: bool, mut v: ui.View<Msg>) {
+    let label = v.style(words(TEXT, 14.0))
+    let dot = v.style(words(GREEN, 14.0))
+    let kill = v.style(chip(FAINT, RED))
+    let row = v.style(row_style(PANEL))
+    v.col("notes", ui.Box { gap: 4.0 }) { mut v =>
+        section("head", "NOTAS", "${d.notes.len()}", mut v)
+        for n in d.notes {
+            v.row("n${n.id}", ui.Box { align: .Center, gap: 8.0, style: row }) { mut v =>
+                v.text("dot", "•", dot)
+                if !reading && a.editing == .Some(Target.Note(n.id)) {
+                    edit_box(a, mut v)
+                } else {
+                    v.text_box("text", n.text, .Fill, .Hug, label)
+                    if !reading { v.on_click(Msg.Edit(Target.Note(n.id))) }
+                }
+                if !reading { v.button_styled("delete", "×", kill, Msg.Delete(Target.Note(n.id))) }
+            }
+        }
+        if !reading {
+            entry("new", "+", "nueva nota", a.note_draft, Msg.AddNote, mut v) { move c => Msg.NoteDraft(move c) }
+        } else if d.notes.is_empty() {
+            let none = v.style(words(FAINT, 13.0))
+            v.text("none", "sin notas", none)
+        }
+    }
+}
+
+priv fn edit_box(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(field_style(false))
+    v.text_field("edit", "Editar", a.edit, ui.FieldSpec { h: .Fixed(28.0), style: st }) { move c => Msg.EditText(move c) }
+    v.on_key(.Enter, ui.Mods {}, Msg.CommitEdit)
+    v.on_key(.Escape, ui.Mods {}, Msg.CancelEdit)
+}
+
+/// The always-ready line at the end of a list: type, press Enter, keep typing.
+priv fn entry(key: str, prompt: str, hint: str, f: ui.TextField, move submit: Msg, mut v: ui.View<Msg>,
+    send: (move ui.FieldChange) -> Msg) {
+    let box_ = v.style(ui.Style {
+        bg: .Some(ink(BG)), corners: .Sharp, border_w: 1.0, border: .Some(ink(FAINT)), hover_border: .Some(ink(GREEN))
+        pad: ui.Insets.xy(10.0, 3.0)
+    })
+    let arrow = v.style(words(GREEN, 14.0))
+    let st = v.style(field_style(f.value.is_empty()))
+    v.row(key, ui.Box { align: .Center, gap: 6.0, style: box_ }) { mut v =>
+        v.text("prompt", prompt, arrow)
+        v.text_field("field", hint, f, ui.FieldSpec { h: .Fixed(30.0), style: st }, send)
+        v.on_key(.Enter, ui.Mods {}, move submit)
+    }
+}
+
+priv fn footer(a: App, reading: bool, mut v: ui.View<Msg>) {
+    let ok = v.style(words(FAINT, 11.0))
+    let bad = v.style(words(RED, 11.0))
+    v.row("footer", ui.Box { align: .Center }) { mut v =>
+        match a.status {
+            .Saved => v.text("status", "● guardado", ok)
+            .SaveFailed => v.text("status", "● NO SE PUDO GUARDAR, reintentando", bad)
+            .OpenFailed => v.text("status", "● NO SE PUDO ABRIR LA PÁGINA", bad)
+        }
+        v.space()
+        v.text("keys", if reading { "Esc volver a hoy" } else { "Ctrl+T tarea · Ctrl+N nota · RePág día anterior" }, ok)
+    }
+}

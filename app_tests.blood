@@ -1,0 +1,186 @@
+namespace notes
+
+const HOME: str = "/data/notes"
+
+priv fn date_of(s: str) -> std.time.Date fails { std.Malformed } { std.time.parse_date(s)? }
+
+/// Holds what the window asked for until the robot applies it with the database at hand.
+priv struct Held { app: App, inbox: Vec<Msg> }
+
+/// Drives the real `draw` and `update` through a window with no screen.
+priv struct Robot { scene: ui.Scene<Msg>, shell: ui.FakeShell, h: Held }
+
+priv fn Robot.open(move a: App) -> Robot {
+    let r = Robot { scene: ui.Scene.open<Msg>(512, 620.0, 780.0), shell: ui.FakeShell {}, h: Held { app: move a, inbox: [] } }
+    r.show()
+    r
+}
+
+/// The app changes outside the window's own callback here, so ask for a redraw, as the runner does.
+priv fn Robot.show(mut r: Robot) {
+    r.scene.invalidate()
+    let _ = r.scene.step_with(r.h, mut r.shell, ui.OutlineText {}) { h, mut v => draw(h.app, mut v) }
+}
+
+priv fn Robot.route(mut r: Robot, input: ui.Input) {
+    r.scene.input_with(mut r.h, input, { h, mut v => draw(h.app, mut v) }) { mut h, move msg, move cmds =>
+        h.inbox.push(move msg)
+        move cmds
+    }
+}
+
+priv fn Robot.send(mut r: Robot, mut db: bsqlite.Database, input: ui.Input)
+    needs { std.sys.Fs, std.sys.Clock } {
+    r.route(input)
+    let cmds = ui.Cmds.new<Msg>()
+    for msg in move std.mem.take(mut r.h.inbox) { r.h.app.update(move msg, mut cmds, mut db) }
+    r.show()
+    while cmds.pop() is .Some(effect) {
+        if effect is .Focus { key } { r.route(.Focus { id: key }) }
+    }
+    r.show()
+}
+
+priv fn Robot.click(mut r: Robot, mut db: bsqlite.Database, id: ui.Id)
+    needs { std.sys.Fs, std.sys.Clock } { r.send(mut db, .Activate { id }) }
+
+priv fn Robot.write(mut r: Robot, mut db: bsqlite.Database, field: ui.Id, text: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    r.send(mut db, .Focus { id: field })
+    r.send(mut db, .Commit { text: text.clone() })
+    r.send(mut db, .Key { key: .Enter })
+}
+
+priv fn task_part(id: u64, part: str) -> ui.Id {
+    ui.key("root").child("body").child("tasks").child("t${id}").child(part)
+}
+
+test "typing and pressing Enter adds tasks and notes, and saves them" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        r.write(mut db, task_field(), "comprar café")
+        r.write(mut db, task_field(), "! pagar la luz")
+        r.write(mut db, task_field(), "   ")
+        r.write(mut db, note_field(), "idea para mamá")
+        assert r.h.app.day.tasks.len() == 2
+        assert r.h.app.day.tasks[0].text == "pagar la luz" && r.h.app.day.tasks[0].priority == .High
+        assert r.h.app.day.notes.len() == 1 && r.h.app.day.notes[0].text == "idea para mamá"
+        assert r.h.app.note_draft.value == ""
+        assert load_day(mut db, "2026-12-30")? == .Some(r.h.app.day.clone())
+    }
+}
+
+test "every control on a task row works and is saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        r.write(mut db, task_field(), "gimnasio")
+        r.click(mut db, task_part(1, "mark"))
+        assert r.h.app.day.tasks[0].priority == .High
+        r.click(mut db, task_part(1, "repeat"))
+        assert r.h.app.routines.items.len() == 1 && r.h.app.routines.items[0].repeat == .Daily
+        r.click(mut db, task_part(1, "check"))
+        assert r.h.app.day.tasks[0].done
+        r.click(mut db, task_part(1, "text"))
+        assert r.h.app.editing == .Some(Target.Task(1)) && r.h.app.edit.value == "gimnasio"
+        r.write(mut db, edit_field(.Task(1)), " 7am")
+        assert r.h.app.day.tasks[0].text == "gimnasio 7am" && r.h.app.editing is .None
+        assert load_day(mut db, "2026-12-30")? == .Some(r.h.app.day.clone())
+        assert load_routines(mut db)? == r.h.app.routines.clone()
+        r.click(mut db, task_part(1, "delete"))
+        assert r.h.app.day.tasks.is_empty() && load_routines(mut db)?.items.is_empty()
+    }
+}
+
+test "Escape drops an edit" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        r.write(mut db, task_field(), "leer")
+        r.click(mut db, task_part(1, "text"))
+        r.send(mut db, .Focus { id: edit_field(.Task(1)) })
+        r.send(mut db, .Commit { text: "zzz" })
+        r.send(mut db, .Key { key: .Escape })
+        assert r.h.app.editing is .None && r.h.app.day.tasks[0].text == "leer"
+    }
+}
+
+test "past pages can be read but not changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        let old = Day.empty(date_of("2026-12-28")?)
+        old.add_task("vieja")
+        save(mut db, old, Routines.empty())?
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        r.send(mut db, .Key { key: .PageUp })
+        assert r.h.app.past == .Some(old.clone())
+        r.click(mut db, task_part(1, "check"))
+        r.send(mut db, .Key { key: .PageUp })
+        assert r.h.app.past == .Some(old.clone())
+        r.send(mut db, .Key { key: .PageDown })
+        assert r.h.app.past is .None
+        assert load_day(mut db, "2026-12-28")? == .Some(old.clone())
+        assert !r.h.app.day.tasks[0].done
+    }
+}
+
+test "midnight starts a new page and keeps what was half typed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        r.write(mut db, task_field(), "pendiente")
+        r.send(mut db, .Commit { text: "a medias" })
+        r.click(mut db, task_part(1, "text"))
+        r.send(mut db, .Focus { id: edit_field(.Task(1)) })
+        r.send(mut db, .Commit { text: " editada" })
+        r.h.app.roll_to(date_of("2026-12-30")?, mut db)
+        assert r.h.app.day.date == "2026-12-30"
+        r.h.app.roll_to(date_of("2026-12-31")?, mut db)
+        assert r.h.app.day.date == "2026-12-31" && r.h.app.date == date_of("2026-12-31")?
+        assert r.h.app.day.tasks.len() == 1 && r.h.app.day.tasks[0].text == "pendiente editada"
+        assert r.h.app.day.tasks[0].since == "2026-12-30"
+        assert r.h.app.task_draft.value == "a medias"
+        r.h.app.roll_to(date_of("2026-12-29")?, mut db)
+        assert r.h.app.day.date == "2026-12-31"
+    }
+}
+
+test "dates and labels read well in Spanish" {
+    assert weekday_name(date_of("2026-12-30")?) == "MIÉRCOLES"
+    assert long_date("2026-12-05") == "05 dic 2026"
+    assert since_label("2026-12-29", "2026-12-30") == "← ayer"
+    assert since_label("2026-12-31", "2027-01-01") == "← ayer"
+    assert since_label("2026-12-26", "2026-12-30") == "← 26 dic"
+    assert since_label("2026-12-30", "2026-12-30") == ""
+    assert repeat_label(.Weekly, 5) == "↻ sáb"
+}
+
+test "Ctrl+T and Ctrl+N jump to the fields, even while typing or reading a past page" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_store(HOME)?
+        defer bsqlite.Database.close(move db)
+        save(mut db, Day.empty(date_of("2026-12-28")?), Routines.empty())?
+        let a = App.open(mut db, date_of("2026-12-30")?)?
+        let r = Robot.open(move a)
+        r.send(mut db, .Focus { id: task_field() })
+        r.send(mut db, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
+        assert r.scene.focused() == note_field()
+        r.send(mut db, .Key { key: .Char { ch: 't' }, mods: ui.Mods { cmd: true } })
+        assert r.scene.focused() == task_field()
+        r.send(mut db, .Key { key: .PageUp })
+        assert r.h.app.past is .Some(_)
+        r.send(mut db, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
+        assert r.h.app.past is .None && r.scene.focused() == note_field()
+    }
+}

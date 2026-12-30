@@ -1,0 +1,202 @@
+/// Keeps every page and routine in one SQLite file.
+namespace notes
+
+const SCHEMA_VERSION: i64 = 1
+
+const SCHEMA: str = """
+    CREATE TABLE days (
+        date TEXT PRIMARY KEY NOT NULL,
+        next_id INTEGER NOT NULL
+    );
+    CREATE TABLE tasks (
+        day TEXT NOT NULL REFERENCES days(date),
+        id INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        done INTEGER NOT NULL,
+        priority INTEGER NOT NULL,
+        since TEXT NOT NULL,
+        routine INTEGER NOT NULL,
+        PRIMARY KEY (day, id)
+    );
+    CREATE TABLE notes (
+        day TEXT NOT NULL REFERENCES days(date),
+        id INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        PRIMARY KEY (day, id)
+    );
+    CREATE TABLE routines (
+        id INTEGER PRIMARY KEY,
+        text TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        repeat INTEGER NOT NULL,
+        weekday INTEGER NOT NULL
+    );
+    CREATE TABLE counters (
+        name TEXT PRIMARY KEY NOT NULL,
+        value INTEGER NOT NULL
+    );
+    PRAGMA user_version = 1;
+    """
+
+/// The file was written by a newer version of the app.
+@derive(Copy)
+pub struct TooNew { pub version: i64 }
+
+/// `$XDG_DATA_HOME/notes`, or `~/.local/share/notes`.
+pub fn data_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) {
+        if base.starts_with("/") { return .Some(std.path.join(base, "notes")) }
+    }
+    let home = std.sys.home_dir()?
+    .Some(std.path.join(home, ".local/share/notes"))
+}
+
+/// Claims `dir` for this copy of the app, or `.None` when another copy has it. SQLite only locks
+/// during a write, and each copy saves whole pages, so two copies would undo each other's changes.
+pub fn claim(dir: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.try_lock_path(std.path.join(dir, "app.lock"))?
+}
+
+/// Opens `notes.db` in `dir`, creating both when missing.
+pub fn open_store(dir: str) -> bsqlite.Database
+    needs { std.sys.Fs } fails { std.sys.IoError, bsqlite.Error, TooNew } {
+    std.sys.Fs.make_dir_all(dir)?
+    let db = bsqlite.Database.open_rw(std.path.join(dir, "notes.db"))?
+    errdefer bsqlite.Database.close(move db)
+    prepare_schema(mut db)?
+    db
+}
+
+pub fn prepare_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error, TooNew } {
+    let rs = db.query("PRAGMA user_version")?
+    let version = int_at(rs, 0, 0)?
+    if version > SCHEMA_VERSION { fail TooNew { version } }
+    if version == 0 {
+        db.transaction_immediate { mut tx =>
+            let _ = tx.exec(SCHEMA)?
+        }?
+    }
+}
+
+priv fn int_at(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 fails { bsqlite.Error } {
+    let .Some(v) = rs.cell(row, col) else { fail bsqlite.Error.Corrupt }
+    let .Some(n) = v.as_i64() else { fail bsqlite.Error.Corrupt }
+    n
+}
+
+priv fn text_at(rs: bsqlite.RowSet, row: u64, col: u64) -> str fails { bsqlite.Error } {
+    let .Some(v) = rs.cell(row, col) else { fail bsqlite.Error.Corrupt }
+    let .Some(s) = v.as_str() else { fail bsqlite.Error.Corrupt }
+    s.clone()
+}
+
+priv fn num(n: u64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(n.to_i64()) }
+
+priv fn txt(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+
+pub fn load_day(mut db: bsqlite.Database, date: str) -> Option<Day>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let head = db.query_params("SELECT next_id FROM days WHERE date = ?", [txt(date)])?
+    if head.is_empty() { return .None }
+    let day = Day { date: date.clone(), tasks: [], notes: [], next_id: int_at(head, 0, 0)?.to_u64() }
+    let ts = db.query_params(
+        "SELECT id, text, done, priority, since, routine FROM tasks WHERE day = ? ORDER BY id", [txt(date)])?
+    for r in 0..ts.len() {
+        let .Some(priority) = Priority.from_rank(int_at(ts, r, 3)?) else { fail bsqlite.Error.Corrupt }
+        day.tasks.push(Task {
+            id: int_at(ts, r, 0)?.to_u64()
+            text: text_at(ts, r, 1)?
+            done: int_at(ts, r, 2)? != 0
+            priority
+            since: text_at(ts, r, 4)?
+            routine: int_at(ts, r, 5)?.to_u64()
+        })
+    }
+    let ns = db.query_params("SELECT id, text FROM notes WHERE day = ? ORDER BY id", [txt(date)])?
+    for r in 0..ns.len() {
+        day.notes.push(Note { id: int_at(ns, r, 0)?.to_u64(), text: text_at(ns, r, 1)? })
+    }
+    day.sort()
+    .Some(day)
+}
+
+pub fn load_routines(mut db: bsqlite.Database) -> Routines needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out = Routines.empty()
+    let rs = db.query("SELECT id, text, priority, repeat, weekday FROM routines ORDER BY id")?
+    for r in 0..rs.len() {
+        let .Some(priority) = Priority.from_rank(int_at(rs, r, 2)?) else { fail bsqlite.Error.Corrupt }
+        let .Some(repeat) = Repeat.from_code(int_at(rs, r, 3)?) else { fail bsqlite.Error.Corrupt }
+        out.items.push(Routine {
+            id: int_at(rs, r, 0)?.to_u64()
+            text: text_at(rs, r, 1)?
+            priority
+            repeat
+            weekday: int_at(rs, r, 4)?.to_u8()
+        })
+    }
+    let next = db.query("SELECT value FROM counters WHERE name = 'routine'")?
+    if !next.is_empty() { out.next_id = int_at(next, 0, 0)?.to_u64() }
+    out
+}
+
+/// Writes the page and the routines together: either everything is saved, or nothing.
+pub fn save(mut db: bsqlite.Database, day: Day, routines: Routines) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut tx =>
+        write_day(mut tx, day)?
+        write_routines(mut tx, routines)?
+    }?
+}
+
+priv fn write_day(mut db: bsqlite.Database, day: Day) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO days (date, next_id) VALUES (?1, ?2) ON CONFLICT (date) DO UPDATE SET next_id = ?2",
+        [txt(day.date), num(day.next_id)])?
+    let _ = db.exec_params("DELETE FROM tasks WHERE day = ?", [txt(day.date)])?
+    let _ = db.exec_params("DELETE FROM notes WHERE day = ?", [txt(day.date)])?
+    for t in day.tasks {
+        let _ = db.exec_params(
+            "INSERT INTO tasks (day, id, text, done, priority, since, routine) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [txt(day.date), num(t.id), txt(t.text), bsqlite.OwnedVal.bool(t.done),
+                bsqlite.OwnedVal.Int(t.priority.rank()), txt(t.since), num(t.routine)])?
+    }
+    for n in day.notes {
+        let _ = db.exec_params("INSERT INTO notes (day, id, text) VALUES (?, ?, ?)",
+            [txt(day.date), num(n.id), txt(n.text)])?
+    }
+}
+
+priv fn write_routines(mut db: bsqlite.Database, rs: Routines) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("DELETE FROM routines")?
+    for r in rs.items {
+        let _ = db.exec_params("INSERT INTO routines (id, text, priority, repeat, weekday) VALUES (?, ?, ?, ?, ?)",
+            [num(r.id), txt(r.text), bsqlite.OwnedVal.Int(r.priority.rank()),
+                bsqlite.OwnedVal.Int(r.repeat.code()), num(r.weekday.to_u64())])?
+    }
+    let _ = db.exec_params("INSERT INTO counters (name, value) VALUES ('routine', ?1) ON CONFLICT (name) DO UPDATE SET value = ?1",
+        [num(rs.next_id)])?
+}
+
+/// The closest saved page before `date`, or after it.
+pub fn neighbor(mut db: bsqlite.Database, date: str, back: bool) -> Option<str>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sql = if back {
+        "SELECT date FROM days WHERE date < ? ORDER BY date DESC LIMIT 1"
+    } else {
+        "SELECT date FROM days WHERE date > ? ORDER BY date LIMIT 1"
+    }
+    let rs = db.query_params(sql, [txt(date)])?
+    if rs.is_empty() { return .None }
+    .Some(text_at(rs, 0, 0)?)
+}
+
+/// Loads the page for `date`, or creates and saves it from the latest earlier one.
+pub fn open_day(mut db: bsqlite.Database, date: std.time.Date, routines: Routines) -> Day
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let key = std.time.format_date(date)
+    if load_day(mut db, key)? is .Some(day) { return day.clone() }
+    let before: Option<Day> = .None
+    if neighbor(mut db, key, true)? is .Some(last) { before = load_day(mut db, last)? }
+    let day = Day.open(date, before, routines)
+    save(mut db, day, routines)?
+    day
+}

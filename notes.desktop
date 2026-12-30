@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=NOTES
+Comment=La página de hoy: tareas y notas
+Exec=notes
+Terminal=false
+Categories=Office;

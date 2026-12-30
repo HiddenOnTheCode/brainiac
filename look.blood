@@ -1,0 +1,96 @@
+/// Colors, type and Spanish labels: near-black, Doom green, square corners, monospace.
+namespace notes
+
+pub const BG: u32 = 0x040804
+pub const PANEL: u32 = 0x091209
+pub const PANEL_HOVER: u32 = 0x10210f
+pub const LINE: u32 = 0x1c3f1a
+pub const GREEN: u32 = 0x39ff14
+pub const TEXT: u32 = 0xc4f5b8
+pub const MUTED: u32 = 0x5f9a58
+pub const FAINT: u32 = 0x35602f
+pub const RED: u32 = 0xff2f3f
+
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn mono(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_MONO) }
+
+pub fn words(rgb: u32, pt: f32) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: mono(pt) }
+}
+
+/// Small clickable text that lights up under the pointer.
+pub fn chip(rgb: u32, hover: u32) -> ui.Style {
+    ui.Style {
+        color: .Some(ink(rgb)), hover_color: .Some(ink(hover)), font: mono(12.0)
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(PANEL_HOVER))
+        corners: .Sharp, pad: ui.Insets.xy(6.0, 4.0)
+    }
+}
+
+pub fn priority_ink(p: Priority) -> u32 {
+    match p {
+        .High => RED
+        .Normal => GREEN
+        .Low => FAINT
+    }
+}
+
+pub fn priority_mark(p: Priority) -> str {
+    match p {
+        .High => "▲"
+        .Normal => "■"
+        .Low => "▼"
+    }
+}
+
+pub fn weekday_name(d: std.time.Date) -> str {
+    match std.time.weekday(d) {
+        .Mon => "LUNES"
+        .Tue => "MARTES"
+        .Wed => "MIÉRCOLES"
+        .Thu => "JUEVES"
+        .Fri => "VIERNES"
+        .Sat => "SÁBADO"
+        .Sun => "DOMINGO"
+    }
+}
+
+const MONTHS: [str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+const SHORT_DAYS: [str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+
+priv fn month_index(iso: str) -> Option<u64> {
+    if iso.len() != 10 { return .None }
+    let n: u64 = std.num.parse_u64(iso[5..7]) ?? 0
+    if n >= 1 && n <= 12 { .Some(n - 1) } else { .None }
+}
+
+/// `2026-12-30` as `30 dic`.
+pub fn short_date(iso: str) -> str {
+    let .Some(m) = month_index(iso) else { return iso.clone() }
+    "${iso[8..10]} ${MONTHS[m]}"
+}
+
+/// `2026-12-30` as `30 dic 2026`.
+pub fn long_date(iso: str) -> str { "${short_date(iso)} ${iso[0..4]}" }
+
+pub fn repeat_label(r: Repeat, weekday: u8) -> str {
+    match r {
+        .Never => "↻"
+        .Daily => "↻ diaria"
+        .Weekdays => "↻ lun-vie"
+        .Weekly => "↻ ${SHORT_DAYS[weekday.to_u64()]}"
+    }
+}
+
+/// Where a carried-over task comes from, or nothing when it was written today.
+pub fn since_label(since: str, day: str) -> str {
+    if since == day { return "" }
+    let a = (try std.time.parse_date(since)).ok()
+    let b = (try std.time.parse_date(day)).ok()
+    if a is .Some(x) && b is .Some(y) {
+        if std.time.days_from_civil(y) - std.time.days_from_civil(x) == 1 { return "← ayer" }
+    }
+    "← ${short_date(since)}"
+}

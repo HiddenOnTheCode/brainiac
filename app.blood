@@ -1,0 +1,204 @@
+/// What the window holds and how it reacts. Drawing lives in `view.blood`.
+namespace notes
+
+@derive(Copy, Eq)
+pub enum Target { Task(u64), Note(u64) }
+
+pub enum Msg {
+    Ready
+    Tick
+    TaskDraft(ui.FieldChange)
+    NoteDraft(ui.FieldChange)
+    AddTask
+    AddNote
+    Toggle(u64)
+    CyclePriority(u64)
+    CycleRepeat(u64)
+    Delete(Target)
+    Edit(Target)
+    EditText(ui.FieldChange)
+    CommitEdit
+    CancelEdit
+    Back
+    Forward
+    Today
+    FocusTask
+    FocusNote
+}
+
+@derive(Copy, Eq)
+pub enum Status { Saved, SaveFailed, OpenFailed }
+
+pub struct App {
+    pub date: std.time.Date
+    pub day: Day
+    pub routines: Routines
+    /// An earlier page being read. Only today's page can change.
+    pub past: Option<Day> = .None
+    pub task_draft: ui.TextField = ui.TextField {}
+    pub note_draft: ui.TextField = ui.TextField {}
+    pub editing: Option<Target> = .None
+    pub edit: ui.TextField = ui.TextField {}
+    pub status: Status = .Saved
+    pub ready: bool = false
+}
+
+pub fn App.open(mut db: bsqlite.Database, date: std.time.Date) -> App
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let routines = load_routines(mut db)?
+    let day = open_day(mut db, date, routines)?
+    App { date, day: move day, routines: move routines }
+}
+
+pub fn today() -> std.time.Date needs { std.sys.Clock } fails { std.sys.IoError } {
+    std.time.local(std.sys.Clock.wall())?.date
+}
+
+pub fn task_field() -> ui.Id { ui.key("root").child("body").child("tasks").child("new").child("field") }
+
+pub fn note_field() -> ui.Id { ui.key("root").child("body").child("notes").child("new").child("field") }
+
+pub fn edit_field(t: Target) -> ui.Id {
+    let body = ui.key("root").child("body")
+    match t {
+        .Task(id) => body.child("tasks").child("t${id}").child("edit")
+        .Note(id) => body.child("notes").child("n${id}").child("edit")
+    }
+}
+
+pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: bsqlite.Database)
+    needs { std.sys.Fs, std.sys.Clock } {
+    match move msg {
+        .Ready => {
+            a.ready = true
+            cmds.focus(task_field())
+        }
+        .Tick => {
+            if (try today()).ok() is .Some(now) { a.roll_to(now, mut db) }
+        }
+        .TaskDraft(c) => { let _ = a.task_draft.apply_change(c) }
+        .NoteDraft(c) => { let _ = a.note_draft.apply_change(c) }
+        .EditText(c) => { let _ = a.edit.apply_change(c) }
+        .AddTask => {
+            if a.day.add_task(a.task_draft.value) {
+                a.task_draft.set("")
+                a.save(mut db)
+            }
+        }
+        .AddNote => {
+            if a.day.add_note(a.note_draft.value) {
+                a.note_draft.set("")
+                a.save(mut db)
+            }
+        }
+        .Toggle(id) => {
+            a.day.toggle(id)
+            a.save(mut db)
+        }
+        .CyclePriority(id) => {
+            a.day.cycle_priority(mut a.routines, id)
+            a.save(mut db)
+        }
+        .CycleRepeat(id) => {
+            a.day.cycle_repeat(mut a.routines, id, a.date)
+            a.save(mut db)
+        }
+        .Delete(t) => {
+            if a.editing == .Some(t) { a.editing = .None }
+            match t {
+                .Task(id) => a.day.remove_task(mut a.routines, id)
+                .Note(id) => a.day.remove_note(id)
+            }
+            a.save(mut db)
+        }
+        .Edit(t) => {
+            a.commit_edit(mut db)
+            if a.text_of(t) is .Some(text) {
+                a.edit.set(text)
+                a.edit.select(text.len(), text.len())
+                a.editing = .Some(t)
+                cmds.focus(edit_field(t))
+            }
+        }
+        .CommitEdit => {
+            a.commit_edit(mut db)
+            cmds.focus(task_field())
+        }
+        .CancelEdit => {
+            if a.editing is .Some(_) {
+                a.editing = .None
+                cmds.focus(task_field())
+            }
+        }
+        .Back => a.show(true, mut db)
+        .Forward => a.show(false, mut db)
+        .Today => a.past = .None
+        .FocusTask => {
+            a.past = .None
+            cmds.focus(task_field())
+        }
+        .FocusNote => {
+            a.past = .None
+            cmds.focus(note_field())
+        }
+    }
+}
+
+priv fn App.text_of(a: App, t: Target) -> Option<str> {
+    match t {
+        .Task(id) => { let i = a.day.task_at(id)?; .Some(a.day.tasks[i].text.clone()) }
+        .Note(id) => { let i = a.day.note_at(id)?; .Some(a.day.notes[i].text.clone()) }
+    }
+}
+
+priv fn App.commit_edit(mut a: App, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    let .Some(t) = a.editing else { return }
+    a.editing = .None
+    match t {
+        .Task(id) => a.day.edit_task(mut a.routines, id, a.edit.value)
+        .Note(id) => a.day.edit_note(id, a.edit.value)
+    }
+    a.save(mut db)
+}
+
+/// A failed save keeps the page in memory. The next change or tick tries again.
+priv fn App.save(mut a: App, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    let result = try save(mut db, a.day, a.routines)
+    a.status = if result.is_ok() { .Saved } else { .SaveFailed }
+}
+
+/// Starts the page for `now` once the date moves on, keeping anything half typed.
+pub fn App.roll_to(mut a: App, now: std.time.Date, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if a.status == .SaveFailed { a.save(mut db) }
+    if std.time.days_from_civil(now) <= std.time.days_from_civil(a.date) { return }
+    a.commit_edit(mut db)
+    if a.status == .SaveFailed { return }
+    let next = try open_day(mut db, now, a.routines)
+    match move next {
+        .Ok(day) => {
+            a.day = move day
+            a.date = now
+            a.status = .Saved
+        }
+        .Err(_) => a.status = .OpenFailed
+    }
+}
+
+/// Steps to the previous or next saved page. Reaching today leaves reading mode.
+priv fn App.show(mut a: App, back: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    let from = if a.past is .Some(p) { p.date.clone() } else { a.day.date.clone() }
+    if !back && a.past is .None { return }
+    let found = try {
+        let date = neighbor(mut db, from, back)?
+        if date is .Some(d) { load_day(mut db, d)? } else { Option<Day>.None }
+    }
+    match move found {
+        .Ok(page) => {
+            if page is .Some(p) {
+                a.commit_edit(mut db)
+                a.past = if p.date == a.day.date { .None } else { .Some(p.clone()) }
+            }
+        }
+        .Err(_) => a.status = .OpenFailed
+    }
+}

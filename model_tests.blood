@@ -1,0 +1,116 @@
+namespace notes
+
+priv fn on(s: str) -> std.time.Date fails { std.Malformed } { std.time.parse_date(s)? }
+
+priv fn texts(d: Day) -> str {
+    let all: Vec<str> = []
+    for t in d.tasks { all.push(t.text.clone()) }
+    std.text.join(all, ",")
+}
+
+priv fn id_of(d: Day, text: str) -> u64 {
+    for t in d.tasks { if t.text == text { return t.id } }
+    0
+}
+
+test "an entry is trimmed and a leading ! makes it high priority" {
+    assert parse_entry("  pagar la luz ") == .Some(Entry { text: "pagar la luz" })
+    assert parse_entry("! mañana, café") == .Some(Entry { text: "mañana, café", priority: .High })
+    assert parse_entry("!!niño") == .Some(Entry { text: "niño", priority: .High })
+    assert parse_entry("   ") is .None
+    assert parse_entry(" ! ") is .None
+}
+
+test "high priority goes first, done goes last" {
+    let d = Day.empty(on("2026-12-30")?)
+    let rs = Routines.empty()
+    assert d.add_task("a")
+    assert d.add_task("b")
+    assert d.add_task("! c")
+    assert !d.add_task("  ")
+    assert texts(d) == "c,a,b"
+    d.cycle_priority(mut rs, id_of(d, "b"))
+    assert texts(d) == "b,c,a"
+    d.toggle(id_of(d, "c"))
+    assert texts(d) == "b,a,c"
+    assert d.done_count() == 1
+    d.toggle(id_of(d, "c"))
+    assert d.done_count() == 0
+}
+
+test "unfinished tasks move to the next page and keep their first day" {
+    let old = Day.empty(on("2026-12-29")?)
+    old.add_task("hecha")
+    old.add_task("! pendiente")
+    old.toggle(id_of(old, "hecha"))
+    let d = Day.open(on("2026-12-30")?, .Some(old), Routines.empty())
+    assert texts(d) == "pendiente"
+    assert d.tasks[0].since == "2026-12-29"
+    assert d.tasks[0].priority == .High
+    let later = Day.open(on("2027-01-02")?, .Some(d), Routines.empty())
+    assert later.tasks[0].since == "2026-12-29"
+}
+
+test "routines fall on the right weekdays" {
+    // 2026-12-30 is a Wednesday, 2027-01-02 a Saturday, 2027-01-06 the next Wednesday.
+    let wed = on("2026-12-30")?
+    let sat = on("2027-01-02")?
+    let r = Routine { id: 1, text: "x", repeat: .Daily, weekday: weekday_index(wed) }
+    assert weekday_index(wed) == 2
+    assert r.falls_on(wed) && r.falls_on(sat)
+    r.repeat = .Weekdays
+    assert r.falls_on(wed) && !r.falls_on(sat)
+    r.repeat = .Weekly
+    assert r.falls_on(wed) && !r.falls_on(sat) && r.falls_on(on("2027-01-06")?)
+    r.repeat = .Never
+    assert !r.falls_on(wed)
+}
+
+test "a repeating task comes back once, even when it was left undone" {
+    let rs = Routines.empty()
+    let d = Day.empty(on("2026-12-30")?)
+    d.add_task("vitaminas")
+    d.cycle_repeat(mut rs, id_of(d, "vitaminas"), on("2026-12-30")?)
+    assert rs.items.len() == 1 && rs.items[0].repeat == .Daily
+    let next = Day.open(on("2026-12-31")?, .Some(d), rs)
+    assert texts(next) == "vitaminas"
+    assert next.tasks[0].since == "2026-12-31" && !next.tasks[0].done
+}
+
+test "cycling repeat to the end removes the routine but keeps the task" {
+    let rs = Routines.empty()
+    let wed = on("2026-12-30")?
+    let d = Day.empty(wed)
+    d.add_task("basura")
+    let id = id_of(d, "basura")
+    for _ in 0..3 { d.cycle_repeat(mut rs, id, wed) }
+    assert rs.items.len() == 1 && rs.items[0].repeat == .Weekly && rs.items[0].weekday == 2
+    d.cycle_repeat(mut rs, id, wed)
+    assert rs.items.is_empty()
+    assert d.tasks.len() == 1 && d.tasks[0].routine == NO_ROUTINE
+}
+
+test "editing, reprioritizing and deleting a repeating task updates its routine" {
+    let rs = Routines.empty()
+    let wed = on("2026-12-30")?
+    let d = Day.empty(wed)
+    d.add_task("gim")
+    let id = id_of(d, "gim")
+    d.cycle_repeat(mut rs, id, wed)
+    d.edit_task(mut rs, id, "gimnasio")
+    d.cycle_priority(mut rs, id)
+    assert rs.items[0].text == "gimnasio" && rs.items[0].priority == .High
+    d.edit_task(mut rs, id, "  ")
+    assert d.tasks.is_empty() && rs.items.is_empty()
+}
+
+test "notes can be added, edited and removed" {
+    let d = Day.empty(on("2026-12-30")?)
+    assert d.add_note(" idea ")
+    assert !d.add_note("")
+    let id = d.notes[0].id
+    d.edit_note(id, "idea para mamá")
+    assert d.notes[0].text == "idea para mamá"
+    d.edit_note(id, " ")
+    assert d.notes.is_empty()
+}
